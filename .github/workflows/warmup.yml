@@ -1,0 +1,43 @@
+name: warmup
+
+# Warms up GitHub Actions for this organization: every 2 hours, starts one more parallel job
+# than succeeded in the previous run (n + 1). Each job only waits 60 seconds.
+on:
+  schedule:
+    - cron: '0 */2 * * *'
+  workflow_dispatch:
+
+permissions:
+  actions: read # read the previous run's jobs
+
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    outputs:
+      jobs: ${{ steps.count.outputs.jobs }}
+    steps:
+      - id: count
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # latest finished run of this workflow; none on the first run
+          prev=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/warmup.yml/runs?status=completed&per_page=1" --jq '.workflow_runs[0].id // empty')
+          n=0
+          if [ -n "$prev" ]; then
+            n=$(gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$prev/jobs?per_page=100" \
+              --jq '.jobs[] | select(.name | startswith("warm")) | select(.conclusion == "success") | .id' | wc -l)
+          fi
+          # a matrix holds at most 256 jobs
+          total=$(( n + 1 > 256 ? 256 : n + 1 ))
+          echo "Previous run ${prev:-none}: $n warm jobs succeeded; starting $total"
+          echo "jobs=$(jq -cn "[range($total)]")" >> "$GITHUB_OUTPUT"
+
+  warm:
+    needs: plan
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        i: ${{ fromJSON(needs.plan.outputs.jobs) }}
+    steps:
+      - run: node -e "setTimeout(() => {}, 60000)"
